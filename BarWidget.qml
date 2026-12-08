@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -16,7 +17,9 @@ BarWidget {
   property int deletedMb: 0
   property string topCulprit: ""
   property bool daemonOk: true
-  property bool cleaning: false
+  property var candidates: []
+  property bool popupOpen: false
+  property int pendingConfirmPid: -1
 
   readonly property int warnThreshold: (root.settings && root.settings.warnThreshold !== undefined) ? Number(root.settings.warnThreshold) : 50
   readonly property int critThreshold: (root.settings && root.settings.critThreshold !== undefined) ? Number(root.settings.critThreshold) : 80
@@ -26,21 +29,20 @@ BarWidget {
   readonly property string scriptPath: Qt.resolvedUrl("runtime-guard.sh").toString().replace(/^file:\/\//, "")
 
   readonly property color indicatorColor: {
-    if (cleaning) return "#38bdf8"
     if (!daemonOk || pct >= critThreshold) return "#ef4444"
-    if (pct >= warnThreshold) return "#eab308"
+    if (pct >= warnThreshold || deletedCount > 0) return "#eab308"
     return "#22c55e"
   }
 
   readonly property string statusTooltip: {
     var line = "/run/user tmpfs: " + pct + "% (" + usedMb + " / " + totalMb + " MB)"
     if (deletedCount > 0) {
-      line += " • wyciek: " + deletedCount + " (" + deletedMb + " MB" + (topCulprit ? ", " + topCulprit : "") + ")"
+      line += " • leak: " + deletedCount + " (" + deletedMb + " MB" + (topCulprit ? ", " + topCulprit : "") + ")"
     }
     if (!daemonOk) {
-      line += " • app-daemon: PADŁ"
+      line += " • app-daemon: FAILED"
     }
-    line += "\nKliknij: bezpieczne czyszczenie"
+    line += "\nClick: inspect candidates (read-only)"
     return line
   }
 
@@ -57,18 +59,26 @@ BarWidget {
       root.deletedMb = data.deleted_mb || 0
       root.topCulprit = data.top_culprit || ""
       root.daemonOk = data.daemon_ok !== false
+      root.candidates = Array.isArray(data.candidates) ? data.candidates : []
+      root.pendingConfirmPid = -1
     } catch (e) {}
   }
 
   function refresh() {
-    if (statusProc.running || cleanProc.running) return
+    if (statusProc.running || actionProc.running) return
     statusProc.running = true
   }
 
-  function cleanNow() {
-    if (cleanProc.running) return
-    root.cleaning = true
-    cleanProc.running = true
+  function terminateCandidate(pid, comm, startTicks) {
+    if (actionProc.running) return
+    actionProc.command = ["bash", root.scriptPath, "terminate", String(pid), String(comm), String(startTicks), String(root.minLeakMb)]
+    actionProc.running = true
+  }
+
+  function restartDaemon() {
+    if (actionProc.running) return
+    actionProc.command = ["bash", root.scriptPath, "restart-daemon", String(root.minLeakMb)]
+    actionProc.running = true
   }
 
   implicitWidth: Math.max(Style.bar.statusSlot, 20)
@@ -83,15 +93,11 @@ BarWidget {
   }
 
   Process {
-    id: cleanProc
-    command: ["bash", root.scriptPath, "clean", String(root.minLeakMb)]
+    id: actionProc
+    command: ["bash", root.scriptPath, "status", String(root.minLeakMb)]
     stdout: StdioCollector {
-      onStreamFinished: {
-        root.parseOutput(this.text)
-        root.cleaning = false
-      }
+      onStreamFinished: root.parseOutput(this.text)
     }
-    onExited: root.cleaning = false
   }
 
   Timer {
@@ -100,6 +106,202 @@ BarWidget {
     repeat: true
     triggeredOnStart: true
     onTriggered: root.refresh()
+  }
+
+  PopupWindow {
+    id: popup
+    visible: root.popupOpen
+    anchor.item: button
+    anchor.edges: Edges.Bottom
+    anchor.gravity: Edges.Bottom
+    implicitWidth: 320
+    implicitHeight: contentCol.implicitHeight + 24
+    color: "transparent"
+
+    Rectangle {
+      anchors.fill: parent
+      radius: 10
+      color: Qt.rgba(0.08, 0.10, 0.12, 0.94)
+      border.width: 1
+      border.color: Qt.rgba(1, 1, 1, 0.14)
+
+      ColumnLayout {
+        id: contentCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: 12
+        spacing: 8
+
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: 8
+
+          Rectangle {
+            width: 10
+            height: 10
+            radius: 2
+            color: root.indicatorColor
+          }
+
+          Text {
+            Layout.fillWidth: true
+            text: "Runtime Guard (/run/user)"
+            color: "#eef6fa"
+            font.pixelSize: 12
+            font.bold: true
+            textFormat: Text.PlainText
+          }
+
+          Text {
+            text: root.pct + "% (" + root.usedMb + "/" + root.totalMb + " MB)"
+            color: "#9fb6c2"
+            font.pixelSize: 11
+            font.family: "monospace"
+            textFormat: Text.PlainText
+          }
+        }
+
+        Text {
+          visible: root.candidates.length === 0
+          Layout.fillWidth: true
+          text: "No processes holding large (deleted) files."
+          color: "#8aa1ad"
+          font.pixelSize: 11
+          textFormat: Text.PlainText
+        }
+
+        Repeater {
+          model: root.candidates
+
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            required property var modelData
+
+            Text {
+              Layout.fillWidth: true
+              text: modelData.comm + " (PID " + modelData.pid + ") · " + modelData.deleted_mb + " MB"
+              color: modelData.protected ? "#8aa1ad" : "#f3f8fb"
+              font.pixelSize: 11
+              font.family: "monospace"
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+            }
+
+            Rectangle {
+              visible: !modelData.protected
+              implicitWidth: btnTxt.implicitWidth + 14
+              implicitHeight: 22
+              radius: 5
+              color: root.pendingConfirmPid === modelData.pid ? "#dc2626" : Qt.rgba(1, 1, 1, 0.10)
+
+              Text {
+                id: btnTxt
+                anchors.centerIn: parent
+                text: root.pendingConfirmPid === modelData.pid ? "Confirm" : "Stop"
+                color: "#ffffff"
+                font.pixelSize: 10
+                font.bold: true
+                textFormat: Text.PlainText
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  if (root.pendingConfirmPid === modelData.pid) {
+                    root.terminateCandidate(modelData.pid, modelData.comm, modelData.start_ticks)
+                  } else {
+                    root.pendingConfirmPid = modelData.pid
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: 8
+
+          Rectangle {
+            visible: !root.daemonOk
+            implicitWidth: restartTxt.implicitWidth + 14
+            implicitHeight: 24
+            radius: 5
+            color: "#b45309"
+
+            Text {
+              id: restartTxt
+              anchors.centerIn: parent
+              text: "Restart app-daemon"
+              color: "#ffffff"
+              font.pixelSize: 11
+              textFormat: Text.PlainText
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.restartDaemon()
+            }
+          }
+
+          Item { Layout.fillWidth: true }
+
+          Rectangle {
+            implicitWidth: refreshTxt.implicitWidth + 14
+            implicitHeight: 24
+            radius: 5
+            color: Qt.rgba(1, 1, 1, 0.08)
+
+            Text {
+              id: refreshTxt
+              anchors.centerIn: parent
+              text: "Refresh"
+              color: "#d7e6ee"
+              font.pixelSize: 11
+              textFormat: Text.PlainText
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: {
+                root.pendingConfirmPid = -1
+                root.refresh()
+              }
+            }
+          }
+
+          Rectangle {
+            implicitWidth: closeTxt.implicitWidth + 14
+            implicitHeight: 24
+            radius: 5
+            color: Qt.rgba(1, 1, 1, 0.08)
+
+            Text {
+              id: closeTxt
+              anchors.centerIn: parent
+              text: "Close"
+              color: "#d7e6ee"
+              font.pixelSize: 11
+              textFormat: Text.PlainText
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: {
+                root.pendingConfirmPid = -1
+                root.popupOpen = false
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
   BarIconButton {
@@ -132,7 +334,11 @@ BarWidget {
 
     onPressed: function(b) {
       if (b === Qt.MiddleButton) root.refresh()
-      else if (b === Qt.LeftButton) root.cleanNow()
+      else if (b === Qt.LeftButton) {
+        root.pendingConfirmPid = -1
+        root.popupOpen = !root.popupOpen
+        if (root.popupOpen) root.refresh()
+      }
     }
   }
 }
