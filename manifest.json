@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "id": "jarohull.runtime-guard",
+  "name": "Runtime Guard",
+  "version": "1.0.0",
+  "author": "jarohull-ai",
+  "license": "MIT",
+  "description": "Monitors $XDG_RUNTIME_DIR (/run/user/$UID) tmpfs usage with a green/yellow/red status square and safely cleans leaked deleted-file descriptors on click.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Runtime Guard",
+    "description": "Green/yellow/red status square for /run/user/$UID tmpfs with one-click safe cleanup of leaked deleted-file descriptors and uwsm app-daemon recovery.",
+    "category": "System",
+    "aliases": [
+      "runtime",
+      "tmpfs",
+      "guard",
+      "uwsm"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "warnThreshold": 50,
+      "critThreshold": 80,
+      "pollIntervalSec": 15,
+      "minLeakMb": 20
+    },
+    "schema": [
+      {
+        "key": "warnThreshold",
+        "type": "number",
+        "label": "Warning threshold (%)",
+        "defaultValue": 50,
+        "min": 10,
+        "max": 90,
+        "description": "Switch indicator to yellow when /run/user/$UID usage reaches this percentage."
+      },
+      {
+        "key": "critThreshold",
+        "type": "number",
+        "label": "Critical threshold (%)",
+        "defaultValue": 80,
+        "min": 20,
+        "max": 99,
+        "description": "Switch indicator to red when /run/user/$UID usage reaches this percentage."
+      },
+      {
+        "key": "pollIntervalSec",
+        "type": "number",
+        "label": "Poll interval (seconds)",
+        "defaultValue": 15,
+        "min": 5,
+        "max": 300,
+        "description": "How often to check /run/user/$UID usage and app-daemon health."
+      },
+      {
+        "key": "minLeakMb",
+        "type": "number",
+        "label": "Minimum leak size (MB)",
+        "defaultValue": 20,
+        "min": 1,
+        "max": 500,
+        "description": "Minimum size of a deleted open file or stale temp file to target during cleanup."
+      }
+    ]
+  }
+}
